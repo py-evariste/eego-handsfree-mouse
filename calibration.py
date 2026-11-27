@@ -1,4 +1,9 @@
 """
+Calibre les valeurs selon la personne et la session et les enregistre dans un JSON importé par le Controller :
+de combien l'EOG monte quand on regarde à droite, force de l'EMG en serrant les dents, etc.
+
+Ce fichier contient le protocole et le calcul des valeurs, sans interface (ce qui permet de tester avec des données simulées).
+
 Définition du protocole de calibration + analyse (séparées de l'interface, pour pouvoir tester avec des données simulées).
 
 Protocole : repos en regardant le centre → regarder 2 fois à droite / à gauche / en haut / en bas
@@ -9,6 +14,8 @@ Analyse :
     EMG : niveau d'enveloppe au repos rest, enveloppe pendant l'effort active,
           seuils hi = rest + 0.35 (active − rest), lo = rest + 0.20 (active − rest)
 """
+
+# ENTRÉE : signal brut en µV issu de source.py, enregistré pendant que l'utilisateur suit les consignes de calibrate.py
 
 import json
 import time
@@ -23,6 +30,7 @@ DIRS = {"right": (1, 0), "left": (-1, 0), "up": (0, 1), "down": (0, -1)}
 DIR_FR = {"right": "à droite", "left": "à gauche", "up": "en haut", "down": "en bas"}
 
 
+# protocole : liste de phases, chacune avec une durée, une consigne et la position du point à l'écran
 def build_protocol(reps_eye=2, reps_emg=3):
     p = [("rest", 5.0, "Détendez-vous, regardez le point central, clignez le moins possible", (0, 0))]
     for _ in range(reps_eye):
@@ -55,12 +63,12 @@ def _core(a, s, e, frac=0.6):
     n = e - s
     return a[e - int(n * frac):e]
 
-
+# le calcul
 def analyze(raw, segs, rate=config.RATE):
     """raw : données brutes (n, 4) en µV ; segs : [(nom de phase, échantillon de début, échantillon de fin), ...]
     → (dict de calibration, liste de lignes du rapport)"""
-    proc = RealtimeProcessor(rate)
-    y = proc.process(raw)
+    proc = RealtimeProcessor(rate)  # crée une instance
+    y = proc.process(raw)           # filtre le signal
     segs = [(n, s, min(e, len(y))) for n, s, e in segs if s < len(y) - 10]
     report = []
 
@@ -121,7 +129,9 @@ def analyze(raw, segs, rate=config.RATE):
         rest_env = np.concatenate([_core(y[:, ch], segs[k][1], segs[k][2], 0.8) for k in rest_idx])
         r = float(np.median(rest_env))
         r99 = float(np.percentile(rest_env, 99))
-        act = [float(np.median(_core(y[:, ch], s, e, 0.7))) for n, s, e in segs if n == key]
+        # On ignore les phases vides (< 50 échantillons) : le flux peut s'interrompre pendant une phase, et la médiane
+        # d'une liste vide donnait NaN, qui contaminait tous les seuils EMG (jaw_hi / jaw_lo = NaN).
+        act = [float(np.median(_core(y[:, ch], s, e, 0.7))) for n, s, e in segs if n == key and e - s > 50]
         if not act:
             raise ValueError(f"Les données de calibration ne contiennent pas de phase {key}")
         a = float(np.median(act))

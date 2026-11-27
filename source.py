@@ -1,4 +1,8 @@
 """
+PODE TRABALHAR TANTO COM DADOS SIMULADOS QUANTO COM OS DADOS REAIS (eego.py)
+RESTO DO PROGRAMA APENAS CHAMA OS MESMOS MÉTODOS PARA MANIPULAR OS DADOS INDEPENDENTE DA FONTE
+
+
 Sources de données : un thread d'arrière-plan lit les données en continu ; le programme principal
 appelle read() à tout moment pour obtenir les nouveaux échantillons (n, 4), en µV,
 dans l'ordre de config.SIGNALS (heog, veog, jaw, brow).
@@ -13,7 +17,8 @@ dans l'ordre de config.SIGNALS (heog, veog, jaw, brow).
 
 make_source(sim=False) choisit l'une ou l'autre.
 """
-
+# source.py est une couche d'abstraction au-dessus de l'eego (et de l'Enobio) : les autres fichiers appellent simplement
+# src.read() pour obtenir les données, sans savoir d'où elles viennent (réelles ou simulées).
 import threading
 import time
 
@@ -21,7 +26,7 @@ import numpy as np
 
 import config
 
-
+# classe de base : méthodes communes aux sources simulées et réelles
 class _ThreadedSource:
     def __init__(self):
         self._buf = []
@@ -69,6 +74,7 @@ class _ThreadedSource:
         self.stop()
 
 
+# hérite de la classe de base ; spécifique au capteur réel (eego)
 class EegoSource(_ThreadedSource):
     def __init__(self, dll_path=config.DLL_PATH, rate=config.RATE, bipolar_range=config.BIPOLAR_RANGE,
                  channels=config.CHANNELS):
@@ -89,7 +95,7 @@ class EegoSource(_ThreadedSource):
         return self
 
     def _run(self):
-        from eego import EegoSDK
+        from eego import EegoSDK # só é importado se for dado real
         try:
             with EegoSDK(self.dll_path) as sdk:
                 with sdk.get_amplifier() as amp:
@@ -106,7 +112,7 @@ class EegoSource(_ThreadedSource):
                         last = None
                         while not self._stop.is_set():
                             time.sleep(0.03)          # le SDK exige une lecture toutes les < 1 s
-                            d = st.get_data()
+                            d = st.get_data() # pega a matriz de dados
                             if not len(d):
                                 continue
                             if cnt_col is not None:
@@ -115,11 +121,78 @@ class EegoSource(_ThreadedSource):
                                     self.dropped += int(max(0, c[0] - last - 1))
                                 self.dropped += int(np.sum(np.clip(np.diff(c) - 1, 0, None)))
                                 last = c[-1]
-                            self._push(d[:, cols] * 1e6)     # V → µV
+                            self._push(d[:, cols] * 1e6)     # sélectionne les colonnes utiles, convertit V → µV et met dans le tampon
         finally:
             self._ready.set()
 
+class EnobioSource(_ThreadedSource):
+    """Neuroelectrics Enobio via NIC2 : lit le flux LSL « EEG » que NIC2 publie (µV, float32, 500 Hz).
 
+    Contrairement à l'eego (voies bipolaires), chaque voie de l'Enobio est mesurée par rapport au CMS. On calcule donc
+    ici les signaux bipolaires : pour chaque signal de config.SIGNALS, voie[a] − voie[b] avec (a, b) pris dans
+    config.ENOBIO["derivations"]. La sortie de read() a la même forme que pour EegoSource : (n, 4) en µV.
+    Prérequis : pip install pylsl ; NIC2 lancé, appareil connecté, serveur LSL activé dans le protocole EEG.
+    """
+
+    def __init__(self, stream_name=None, stream_type=None, timeout=None, derivations=None):
+        super().__init__()
+        cfg = config.ENOBIO
+        self.stream_name = stream_name if stream_name is not None else cfg["stream_name"]
+        self.stream_type = stream_type or cfg["stream_type"]
+        self.timeout = timeout or cfg["timeout"]
+        der = derivations or cfg["derivations"]
+        self.derivs = [tuple(der[s]) for s in config.SIGNALS]
+        self.info = {}
+        self._ready = threading.Event()
+
+    def start(self):
+        super().start()
+        # attendre que le flux LSL soit trouvé (ou une erreur), pour que l'appelant sache tout de suite si NIC2 envoie des données
+        self._ready.wait(timeout=self.timeout + 5)
+        if self.error:
+            raise RuntimeError(f"Échec de la connexion au flux Enobio : {self.error}") from self.error
+        if not self._ready.is_set():
+            raise RuntimeError("Délai dépassé : flux LSL de NIC2 introuvable")
+        return self
+
+    def _run(self):
+        inlet = None
+        try:
+            import pylsl
+            if self.stream_name:
+                streams = pylsl.resolve_byprop("name", self.stream_name, timeout=self.timeout)
+                what = f"de nom « {self.stream_name} »"
+            else:
+                streams = pylsl.resolve_byprop("type", self.stream_type, timeout=self.timeout)
+                what = f"de type « {self.stream_type} »"
+            if not streams:
+                raise RuntimeError(
+                    f"Aucun flux LSL {what}. Vérifier dans NIC2 : appareil connecté, protocole EEG chargé et démarré, "
+                    f"serveur LSL activé ; puis lancer check_enobio.py pour voir les flux disponibles")
+            inlet = pylsl.StreamInlet(streams[0])
+            info = inlet.info()
+            n_ch, rate = info.channel_count(), info.nominal_srate()
+            need = max(max(a, b) for a, b in self.derivs) + 1
+            if n_ch < need:
+                raise RuntimeError(f"Le flux « {info.name()} » n'a que {n_ch} voies, la configuration en demande {need}")
+            if abs(rate - config.RATE) > 1:
+                raise RuntimeError(f"Le flux « {info.name()} » est à {rate:g} Hz, mais config.RATE = {config.RATE} : "
+                                   f"les filtres supposent la fréquence de config.RATE")
+            self.info = {"type": "enobio (LSL)", "name": info.name(), "stream_type": info.type(),
+                         "source_id": info.source_id(), "channels": n_ch, "rate": rate}
+            self._ready.set()
+            while not self._stop.is_set():
+                chunk, _ = inlet.pull_chunk(timeout=0.05, max_samples=2048)
+                if len(chunk) == 0:
+                    continue
+                d = np.asarray(chunk, dtype=float)                       # (n, n_ch) en µV
+                self._push(np.column_stack([d[:, a] - d[:, b] for a, b in self.derivs]))
+        finally:
+            self._ready.set()
+            if inlet is not None:
+                inlet.close_stream()
+
+# hérite de la classe de base ; spécifique à la simulation
 class SimSource(_ThreadedSource):
     """Simulation EOG/EMG. Amplitude EOG : horizontal ±1 → ±250 µV, vertical ±1 → ±200 µV (ordre de grandeur réaliste)."""
 
@@ -193,6 +266,10 @@ class SimSource(_ThreadedSource):
                 self._push(self.generate(due - sent))
                 sent = due
 
-
+# choisit la source : simulée, Enobio ou eego (selon config.DEVICE)
 def make_source(sim=False, **kw):
-    return SimSource(**kw) if sim else EegoSource(**kw)
+    if sim:
+        return SimSource(**kw)
+    if config.DEVICE == "enobio":
+        return EnobioSource(**kw)
+    return EegoSource(**kw)

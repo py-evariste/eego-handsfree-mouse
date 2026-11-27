@@ -63,13 +63,13 @@ class JawClicks:
         import calibration
         from controller import EmgGesture
         from dsp import RealtimeProcessor
-        from source import EegoSource
+        from source import make_source
         calib = calibration.load()
         m = calib["emg"]
         self.cfg = dict(config.CONTROL)
         self.jaw = EmgGesture("jaw", m["jaw_hi"], m["jaw_lo"], self.cfg, m.get("jaw_rest"))
         self.proc = RealtimeProcessor()
-        self.src = EegoSource().start()
+        self.src = make_source().start()          # eego ou Enobio, selon config.DEVICE
         self.t = 0.0
 
     def step(self):

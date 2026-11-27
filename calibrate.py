@@ -1,4 +1,9 @@
 """
+Interface plein écran qui exécute le protocole défini dans calibration.py.
+Plein écran sur fond noir, Échap annule.
+
+Un point rouge est dessiné à la position de la phase en cours (orange pour les dents, bleu pour les sourcils).
+
 Calibration guidée (plein écran, environ 1 min 30). À lancer une fois les électrodes posées
 et le signal correct dans live_view.py :
 
@@ -55,6 +60,7 @@ class CalibApp:
         if sub:
             self.cv.create_text(self.W / 2, self.H * 0.94, text=sub, fill="gray", font=("Segoe UI", 16))
 
+    # lit la source toutes les 20 ms et mémorise les blocs
     def poll(self):
         if self.aborted:
             return
@@ -68,6 +74,8 @@ class CalibApp:
             self.n += len(d)
         self.root.after(20, self.poll)
 
+    # avance dans le protocole et planifie la phase suivante avec root.after(durée), sans bloquer la fenêtre ;
+    # chaque phase est repérée par le nombre d'échantillons déjà reçus (marks) et non par l'horloge.
     def next_step(self):
         if self.aborted:
             return
@@ -82,6 +90,7 @@ class CalibApp:
         self.draw(text, pos, color, sub=f"Étape {self.step + 1}/{len(self.protocol)}    Échap pour quitter")
         self.root.after(int(dur * 1000), self.next_step)
 
+    # assemble les segments, appelle calibration.analyze, enregistre le JSON et affiche le rapport à l'écran
     def analyze(self):
         raw = np.concatenate(self.chunks) if self.chunks else np.empty((0, 4))
         segs = [(self.marks[k][0], self.marks[k][1], self.marks[k + 1][1]) for k in range(len(self.marks) - 1)]
@@ -136,3 +145,6 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# mouse_control.py charge ce JSON et le passe au Controller ;
+# camera_mouse.py l'utilise aussi pour le seuil des dents.

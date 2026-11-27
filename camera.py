@@ -102,11 +102,26 @@ def frame_features(landmarks, matrix, width, height):
             "tx": tx, "ty": ty, "tz": tz, "open": opening, "pts": pts}
 
 
+def blend_features(blendshapes):
+    """Liste de catégories MediaPipe (category_name, score) → étiquettes (labels) simples pour l'apprentissage :
+    jaw_open (bouche ouverte), brow_up (sourcils levés), brow_down (sourcils froncés), tous entre 0 et 1,
+    et "bs" : dict complet des 52 blendshapes."""
+    bs = {c.category_name: float(c.score) for c in blendshapes}
+    brow_up = max(bs.get("browInnerUp", 0.0), (bs.get("browOuterUpLeft", 0.0) + bs.get("browOuterUpRight", 0.0)) / 2)
+    brow_down = (bs.get("browDownLeft", 0.0) + bs.get("browDownRight", 0.0)) / 2
+    return {"jaw_open": bs.get("jawOpen", 0.0), "brow_up": brow_up, "brow_down": brow_down, "bs": bs}
+
+
 class CameraGaze:
     """Thread de capture : expose la dernière mesure via latest() et toutes les mesures via read()."""
 
-    def __init__(self, index=0, width=640, height=480):
+    def __init__(self, index=0, width=640, height=480, clock=None, blendshapes=False):
+        # clock : fonction sans argument renvoyant l'heure à associer à chaque image (par défaut time.perf_counter).
+        #         Pour synchroniser avec l'Enobio : clock=pylsl.local_clock
+        # blendshapes : si True, ajoute à chaque mesure jaw_open, brow_up, brow_down (0..1) et le dict "bs"
         self.index, self.width, self.height = index, width, height
+        self.clock = clock
+        self.blendshapes = blendshapes
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._buf = []
@@ -144,6 +159,7 @@ class CameraGaze:
             running_mode=vision.RunningMode.VIDEO,
             num_faces=1,
             output_facial_transformation_matrixes=True,
+            output_face_blendshapes=self.blendshapes,
         )
         cap = cv2.VideoCapture(self.index, cv2.CAP_DSHOW)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
@@ -160,10 +176,11 @@ class CameraGaze:
                     if not ok:
                         time.sleep(0.01)
                         continue
-                    t = time.perf_counter()
+                    tp = time.perf_counter()
+                    t = self.clock() if self.clock else tp
                     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                     img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                    res = lm.detect_for_video(img, int((t - t0) * 1000))
+                    res = lm.detect_for_video(img, int((tp - t0) * 1000))
                     feat = None
                     if res.face_landmarks:
                         mat = res.facial_transformation_matrixes[0] if res.facial_transformation_matrixes else None
@@ -171,14 +188,16 @@ class CameraGaze:
                         feat = frame_features(res.face_landmarks[0], mat, w, h)
                         if feat is not None:
                             feat["t"] = t
+                            if self.blendshapes and res.face_blendshapes:
+                                feat.update(blend_features(res.face_blendshapes[0]))
                     with self._lock:
                         self._frame = frame
                         self._latest = feat
                         if feat is not None:
                             self._buf.append(feat)
                     n += 1
-                    if t - t_fps >= 1.0:
-                        self.fps, n, t_fps = n / (t - t_fps), 0, t
+                    if tp - t_fps >= 1.0:
+                        self.fps, n, t_fps = n / (tp - t_fps), 0, tp
         finally:
             cap.release()
 

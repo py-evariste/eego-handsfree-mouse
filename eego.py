@@ -1,4 +1,6 @@
 """
+UNIQUEMENT pour les données du capteur réel (amplificateur eego).
+
 Interface Python du SDK eemagine eego 1.3.19 (ctypes appelle directement l'interface C de eego-SDK.dll)
 
 Le fabricant ne fournit que des en-têtes C++ ; l'enveloppe C++ (wrapper.cc) appelle en interne
@@ -18,6 +20,9 @@ Utilisation :
         with amp.open_eeg_stream(rate=500, bipolar_range=1.5) as st:
             data = st.get_data()   # tableau numpy (échantillons, voies), en V
 """
+
+# Les classes de ce fichier appellent les fonctions natives de la DLL pour accéder aux données du capteur ;
+# elles servent d'interface pour que source.py utilise les données sans connaître la DLL.
 
 import ctypes as C
 from pathlib import Path
@@ -78,6 +83,7 @@ class EegoSDK:
         self.dll.eemagine_sdk_init()
         self._open = True
 
+    # déclare les fonctions de la DLL (types des arguments et du retour) pour les appeler correctement
     def _declare(self):
         d = self.dll
         i, dbl, p = C.c_int, C.c_double, C.POINTER
