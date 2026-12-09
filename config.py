@@ -35,7 +35,7 @@ LAYOUT = os.environ.get("EEGO_LAYOUT", "5pads")
 CHANNELS = {
     "9pads": {"heog": 0, "veog": 1, "jaw": 2, "brow": 3},
     "5pads": {"heog": 0, "veog": 1, "jaw": 0, "brow": 1},
-}[LAYOUT]
+}["9pads" if LAYOUT == "9pads" else "5pads"]
 SIGNALS = ["heog", "veog", "jaw", "brow"]   # ordre interne des signaux
 
 # ---------- Choix de l'équipement ----------
@@ -58,6 +58,10 @@ ENOBIO = {
     "derivations": {
         "5pads": {"heog": (0, 1), "veog": (2, 3), "jaw": (0, 1), "brow": (2, 3)},
         "9pads": {"heog": (0, 1), "veog": (2, 3), "jaw": (4, 5), "brow": (6, 7)},
+        # comme 5pads, mais l'électrode de l'œil droit est sur la voie 5 (indice 4) : à utiliser si la voie 1 de l'Enobio
+        # (câble ou entrée) est défectueuse. Activer avec  set EEGO_LAYOUT=5pads_v5  AVANT chaque commande (enregistrement,
+        # montar_base.py, mouse_ia.py...) : les .npz gardent les 8 voies brutes, la dérivation est choisie à la lecture.
+        "5pads_v5": {"heog": (4, 1), "veog": (2, 3), "jaw": (4, 1), "brow": (2, 3)},
     }[LAYOUT],
 }
 
