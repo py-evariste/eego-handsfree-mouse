@@ -62,7 +62,12 @@ ENOBIO = {
 }
 
 # ---------- Filtrage ----------
-EOG_LOWPASS = 10.0         # Hz ; l'EOG ne garde que les variations lentes (composante continue conservée, pas de passe-haut)
+EOG_LOWPASS = 10.0         # Hz ; l'EOG ne garde que les variations lentes (composante continue conservée)
+# Passe-haut très lent sur l'EOG (Hz) ; 0 = désactivé (comportement d'origine). L'EOG de l'Enobio dérive de centaines de µV
+# pendant une session, bien plus que le signal utile (±60 µV) : 0.05 Hz enlève cette dérive, mais un regard tenu décroît
+# alors avec une constante de temps d'environ 3 s. La valeur doit être IDENTIQUE à la calibration, à l'enregistrement de la
+# base (montar_base.py --passa-alta) et à l'utilisation. Pour l'activer : set EEG_EOG_HP=0.05 (puis recalibrer).
+EOG_HIGHPASS = float(os.environ.get("EEG_EOG_HP", "0"))
 EMG_BAND = (30.0, 110.0) if DEVICE == "enobio" else (30.0, 200.0)   # Hz ; passe-bande EMG
 NOTCH = 50.0               # Hz ; secteur (50 Hz en Europe/Chine) et ses harmoniques
 EMG_ENV_WIN = 0.10         # s ; fenêtre de l'enveloppe EMG (RMS glissante)

@@ -134,3 +134,63 @@ python gravar_sync.py --nome ana --sessao 1   # enregistrement synchronisé (--s
   rendre l'axe inutilisable (cas du vertical).
 - En `5pads`, les dents et le regard horizontal partagent la même paire d'électrodes : le regard sur le côté peut faire
   monter l'enveloppe des « dents ».
+
+## 8. Mise à jour du 9 décembre : base de données, comparaison des modèles, utilisation en direct
+
+**Nouveaux fichiers**
+
+| Fichier | Rôle | Testé ? |
+|---|---|---|
+| `gravar_sync.py` | enregistrement guidé (point-cible pour le regard, couleurs et bips pour les gestes) | oui, sur l'Enobio réel (265 s, caméra et EEG synchronisés, corrélation caméra/cible 0,87 / 0,83) |
+| `montar_base.py` | découpe les enregistrements en fenêtres de 0,5 s et fabrique `base.npz` (`X` spectrogrammes, `seq` séquences, `niv`, `env`, `gesto`, `olhar`, `fase`) | oui |
+| `ml/baseline.py` | vérifie si les signaux sont assez clairs avant d'entraîner | oui |
+| `plotar_espectrogramas.py` | figures des spectrogrammes (exemple + moyenne par classe, enregistrement entier) | oui (dans un environnement de test) |
+| `ml/treino_comparacao.ipynb` | notebook Colab : règle, CNN, LSTM, CNN+LSTM, validation croisée par phases ou par groupe ; exporte `modelo_*.pt` | non exécuté avec PyTorch par l'auteur de ce fichier : à valider |
+| `ml/modelos.py` | les réseaux PyTorch (même fichier pour le notebook et pour `mouse_ia.py`) | formes vérifiées dans le notebook seulement |
+| `ml/tempo_real.py` | fenêtre glissante temps réel + contrôle de la souris à partir des prédictions (sans PyTorch) | oui : reproduit les 1748 fenêtres de la base (écart < 1e-3), 1 action par répétition de geste avec des prédictions parfaites |
+| `mouse_ia.py` | utilise le modèle entraîné pour bouger la souris et cliquer | **non testé** (ni PyTorch ni Windows dans l'environnement de test) |
+
+**Résultats (une personne, une session, 79 phases ; à refaire avec plus de données)**
+- Gestes : règle, CNN, LSTM et CNN+LSTM font tous ≈ 0,95 de précision équilibrée (différences dans le bruit).
+- Regard (R² sur des phases jamais vues) : règle (Ridge sur le niveau EOG) 0,61 / 0,51 ; CNN négatif ; LSTM ≈ 0,25 ; CNN+LSTM 0,66 / −0,33. Le spectrogramme efface le signe et le niveau continu de l'EOG.
+
+**Passe-haut EOG (nouveau, désactivé par défaut)** : `config.EOG_HIGHPASS` (variable d'environnement `EEG_EOG_HP`, par ex. 0.05 Hz)
+ajoute un passe-haut très lent dans `dsp.RealtimeProcessor`. Il enlève la dérive de l'EOG (centaines de µV), mais un regard tenu décroît
+avec une constante de temps d'environ 3 s. La même valeur doit être utilisée à la calibration (`calibration.json` la mémorise, `mouse_control.py`
+refuse sinon), à la fabrication de la base (`montar_base.py --passa-alta`, 0.05 par défaut) et dans `mouse_ia.py` (lue dans le modèle).
+Effet sur le contrôleur à règles non mesuré : à tester.
+
+**Bug corrigé** : l'état initial du passe-haut de la première version de `montar_base.py` était transposé (transitoire de plusieurs secondes sur la voie verticale au début de chaque enregistrement) ; régénérer les bases faites avant cette mise à jour.
+
+**À faire**
+- Plus de sessions (soi-même et les autres membres) puis relancer le notebook : avec 2 groupes ou plus, l'évaluation se fait sur un groupe jamais vu.
+- Valider `mouse_ia.py` sur le matériel (d'abord `--dry-run`, puis `--so-gestos` et `--so-olhar` séparément) et ajuster `--seuil`, `--vitesse`, `--zone-morte`.
+- Fusion : ne pas oublier que le chemin « règle » reste le seul validé en direct.
+
+
+## 9. Résultats entre sessions et nouvelle direction (9 déc., fin du labo)
+
+**Résultat important.** Validation « une session jamais vue » (4 sessions s2-s5, même personne), tableau du notebook :
+
+| | précision équilibrée gestes | R² regard x / y |
+|---|---|---|
+| Règle (4 nombres) | 0,44 | -0,62 / -3,95 |
+| CNN | 0,55 | -0,49 / -0,25 |
+| LSTM | 0,48 | -0,28 / 0,07 |
+| CNN+LSTM | 0,53 | -0,41 / -0,06 |
+
+Avec la normalisation par repos de chaque session : gestes 0,59 (règle) / 0,45 (CNN) / **0,64 (LSTM)** / 0,46 (CNN+LSTM) ; regard toujours négatif. Les 0,95 d'avant mesuraient
+« même session, phases différentes » : optimiste. Diagnostic : le niveau de repos change beaucoup d'une session à l'autre (enveloppe EMG de la mâchoire 0,54 à 3,37 ;
+niveau de l'EOG de -31 à -5052 µV), même sans toucher aux électrodes. Ce n'est pas un bug de code.
+
+**Idées du professeur, implémentées (non testées sur de vraies données, PyTorch jamais exécuté dans mon environnement) :**
+1. *Normalisation par repos* : `ml/normalisation.py` (utilisé par le notebook ET par `mouse_ia.py`, qui calibre 10 s de repos au démarrage).
+2. *Gravation équilibrée* : `gravar_sync.py` a un nouveau mode « direcoes » (point immobile 6 s à gauche / droite (x2) / haut / bas, retours au centre). Scénario ≈ 280 s.
+3. *Direction au lieu de coordonnées* : 5 classes (centro, esquerda, direita, cima, baixo) ; le curseur avance par petits pas (`--vitesse`, 150 px/s).
+4. *Softmax* au lieu de tanh : têtes de classification, entropie croisée pondérée (`ml/modelos.py`).
+5. *Précision et rappel* par geste et par direction + matrices de confusion (notebook, `resultats_direcao.png`).
+6. *Priorité* : faire bouger le curseur avec le réseau (`python mouse_ia.py --modelo ... --so-olhar`), cliquer ensuite.
+
+**Risques connus.** (a) Le passe-haut EOG de 0,05 Hz fait décroître le niveau d'un regard maintenu (tau ≈ 3 s) : un regard tenu 6 s est plus difficile à lire dans la
+seconde moitié. À essayer : `python montar_base.py ... --passa-alta 0.02` (puis comparer). (b) Les anciennes bases `base.npz` ne contiennent pas les directions utiles : il faut
+refaire des sessions avec le nouveau scénario. (c) Les anciens modèles `.pt` (têtes « regard x, y ») ne sont plus compatibles avec `mouse_ia.py`.

@@ -18,9 +18,12 @@ import config
 # transforme le signal brut en signaux exploitables
 class RealtimeProcessor:
     # initialise les filtres
-    def __init__(self, rate=config.RATE):
+    def __init__(self, rate=config.RATE, eog_highpass=None):
         self.rate = rate
         nyq = rate / 2
+        # passe-haut optionnel très lent (config.EOG_HIGHPASS, 0 = désactivé) : enlève la dérive de l'EOG (voir config.py)
+        fc = config.EOG_HIGHPASS if eog_highpass is None else eog_highpass
+        self.sos_hp = signal.butter(1, fc / nyq, "high", output="sos") if fc and fc > 0 else None
         # passe-bas à 10 Hz pour le regard (EOG : tension quasi continue qui indique la position de l'œil)
         self.sos_eog = signal.butter(4, config.EOG_LOWPASS / nyq, "low", output="sos")
         hi = min(config.EMG_BAND[1], nyq * 0.9)
@@ -47,6 +50,7 @@ class RealtimeProcessor:
 
     def reset(self):
         self.z_eog = None
+        self.z_hp = None
         self.z_emg = None
         self.z_notch = None
         self.sq_hist = np.zeros((0, 2))
@@ -72,6 +76,11 @@ class RealtimeProcessor:
         x, self.z_notch = signal.sosfilt(self.sos_notch, raw, axis=0, zi=self.z_notch)
         # colonnes 0-1 (regard) -> passe-bas ; colonnes 2-3 (muscle) -> passe-bande
         eog, self.z_eog = signal.sosfilt(self.sos_eog, x[:, :2], axis=0, zi=self.z_eog)
+        if self.sos_hp is not None:
+            if self.z_hp is None:
+                # état initial = 1er échantillon : la sortie démarre à ~0, sans transitoire de la valeur continue (-17000 µV...)
+                self.z_hp = signal.sosfilt_zi(self.sos_hp)[:, :, None] * eog[0][None, None, :]
+            eog, self.z_hp = signal.sosfilt(self.sos_hp, eog, axis=0, zi=self.z_hp)
         emg, self.z_emg = signal.sosfilt(self.sos_emg, x[:, 2:], axis=0, zi=self.z_emg)
         # Enveloppe RMS glissante
         # le résultat de la RMS monte quand le muscle se contracte et redescend quand il se relâche

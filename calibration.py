@@ -160,7 +160,8 @@ def analyze(raw, segs, rate=config.RATE):
             report.append(f"  ⚠ Pendant « {key} », la voie « {other} » dépasse aussi son seuil (diaphonie) ; le programme "
                           f"ne retient que le plus fort, mais il vaut mieux éloigner les deux groupes d'électrodes")
 
-    calib = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "rate": rate, "eog": eog, "emg": emg, "ok": ok}
+    calib = {"time": time.strftime("%Y-%m-%d %H:%M:%S"), "rate": rate, "eog": eog, "emg": emg, "ok": ok,
+             "eog_highpass": config.EOG_HIGHPASS}
     report.append("✅ Calibration réussie" if ok else
                   "⚠ Calibration imparfaite : voir les remarques ci-dessus, ajuster les électrodes et recalibrer "
                   "(on peut aussi essayer tel quel)")

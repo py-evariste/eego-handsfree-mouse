@@ -99,6 +99,11 @@ def main():
     except FileNotFoundError:
         print("❌ calibration.json introuvable : lancer d'abord python calibrate.py")
         return
+    # le passe-haut EOG (EEG_EOG_HP) doit être le même qu'à la calibration, sinon les niveaux ne correspondent plus
+    if abs(calib.get("eog_highpass", 0.0) - config.EOG_HIGHPASS) > 1e-9:
+        print(f"❌ Calibration faite avec le passe-haut EOG = {calib.get('eog_highpass', 0.0)} Hz, mais EEG_EOG_HP vaut "
+              f"{config.EOG_HIGHPASS} Hz : relancer calibrate.py avec le même réglage (set EEG_EOG_HP=...).")
+        return
     for d in ("right", "left", "up", "down"):
         v = getattr(args, f"{d}_uv")
         if v is not None:
