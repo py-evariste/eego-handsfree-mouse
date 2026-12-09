@@ -57,6 +57,31 @@ def derivar(eeg):
     return np.column_stack([eeg[:, d[s][0]] - eeg[:, d[s][1]] for s in config.SIGNALS])
 
 
+SATURACAO = 250000.0   # µV : l'Enobio sature à ±400 000 µV (électrode décollée) ; au-delà de ce seuil la voie n'a plus de sens
+SALTO = 2000.0         # µV d'un échantillon au suivant sur un signal dérivé : saut d'électrode (un clignement fait ~ 10 µV / échantillon)
+EOG_MAX = 1500.0       # µV : niveau d'EOG filtré impossible pour un mouvement des yeux (±150 µV au bord de l'écran) -> électrode qui dérive
+
+
+def mascara_artefatos(eeg, deriv, rate, hp_ref=0.05):
+    """Échantillons à NE PAS utiliser : une voie utilisée saturée, un saut brusque (électrode qui bouge / se décolle) ou un
+    niveau d'EOG beaucoup trop grand pour venir des yeux. Le niveau est mesuré avec un passe-haut FIXE (hp_ref), et non celui
+    choisi pour la base : ainsi les mêmes fenêtres sont écartées quel que soit --passa-alta (comparaison juste dans
+    ml/choisir_passe_haut.py). On élargit de 0,5 s avant et de 3 constantes de temps du passe-haut après (le filtre « oublie » le saut)."""
+    usadas = sorted({c for par in config.ENOBIO["derivations"].values() for c in par})
+    m = (np.abs(np.asarray(eeg, float)[:, usadas]) >= SATURACAO).any(axis=1)
+    m[1:] |= (np.abs(np.diff(deriv, axis=0)) > SALTO).any(axis=1)
+    eog = RealtimeProcessor(int(round(rate)), eog_highpass=hp_ref).process(deriv)[:, :2]
+    m |= (np.abs(eog) > EOG_MAX).any(axis=1)
+    if not m.any():
+        return m
+    k_av, k_ap = int(0.5 * rate), int(3 / (2 * np.pi * hp_ref) * rate)
+    idx = np.where(m)[0]
+    marque = np.zeros(len(m) + 1, int)
+    np.add.at(marque, np.maximum(idx - k_av, 0), 1)
+    np.add.at(marque, np.minimum(idx + k_ap + 1, len(m)), -1)
+    return np.cumsum(marque)[:-1] > 0
+
+
 def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alta=0.05):
     z = np.load(caminho, allow_pickle=True)
     et = z["eeg_t"]
@@ -92,7 +117,9 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
     # réel (10 s au démarrage) : le notebook calcule la normalisation par repos sur ces fenêtres-là seulement, pas sur tous les
     # repos de la session (qui incluent l'avenir et lissent la dérive : évaluation trop optimiste).
     fi_calib = fnomes.index("repouso") if "repouso" in fnomes else -1
-    descartadas = 0
+    artefato = mascara_artefatos(z["eeg"], deriv, rate)
+    art_cum = np.r_[0, np.cumsum(artefato)]                       # nombre d'échantillons « artefact » avant chaque indice
+    descartadas = rejeitadas = 0
     for fi, (n, modo, a, b) in enumerate(zip(fnomes, fmodos, ft0, ft1)):    # fi = numéro de la phase (répétition)
         if n in ANCIEN:
             classe, atraso = "olhar", ANCIEN_ATRASO
@@ -104,6 +131,9 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
         for w in sel:
             i0 = starts[w]
             i1 = i0 + nw
+            if art_cum[i1] - art_cum[i0] > 0:                     # électrode saturée / saut brusque dans la fenêtre
+                rejeitadas += 1
+                continue
             ja, jb = np.searchsorted(ct, [t_a[w], t_b[w]]) if len(ct) else (0, 0)
             c = {k: (float(np.nanmean(v[ja:jb])) if jb - ja > 2 and np.isfinite(v[ja:jb]).any() else np.nan)
                  for k, v in cam.items()}
@@ -137,7 +167,8 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
             for k in ("hx", "vy", "jaw_open", "brow_up"):
                 saida["cam_" + k].append(c[k])
     n_w = len(saida["y"])
-    print(f"  {Path(caminho).name:40s} {n_w:5d} fenêtres" + (f" ({descartadas} écartées par la caméra)" if descartadas else ""))
+    print(f"  {Path(caminho).name:40s} {n_w:5d} fenêtres" + (f" ({descartadas} écartées par la caméra)" if descartadas else "")
+          + (f" ({rejeitadas} écartées : artefact, {artefato.mean() * 100:.1f} % du temps)" if rejeitadas else ""))
     arr = {k: np.array(v) for k, v in saida.items()}
     arr["grupo"] = np.array([grupo] * n_w)
     arr["pessoa"] = np.array([nome] * n_w)
