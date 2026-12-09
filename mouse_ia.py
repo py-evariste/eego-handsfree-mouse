@@ -66,22 +66,26 @@ def main():
     ap.add_argument("--repos", type=float, default=10.0, help="durée (s) de la calibration du repos au démarrage")
     ap.add_argument("--seuil", type=float, default=0.8, help="probabilité minimale pour confirmer un geste")
     ap.add_argument("--confirmer", type=int, default=2, help="nombre de prédictions (0,1 s chacune) de suite pour confirmer un geste")
+    ap.add_argument("--appui-long", type=float, default=ControleIA.APPUI_LONG,
+                    help="modèle sans « boca » : serrer les dents au moins ce temps (s) = pause / reprise ; plus court = clic gauche")
     ap.add_argument("--lissage", type=float, default=0.5, help="lissage des probabilités de direction (0 à 1) ; plus petit = plus lisse mais plus lent")
     args = ap.parse_args()
 
     torch, modele, p = charger(args.modelo)
     torch.set_num_threads(2)
     if p["eog_hp"] <= 0:
-        raise SystemExit("Ce modèle a été entraîné sans passe-haut EOG : régénérer la base avec montar_base.py (passa-alta 0.05)")
+        raise SystemExit("Ce modèle a été entraîné sans passe-haut EOG : régénérer la base avec montar_base.py (--passa-alta 0.05 par défaut)")
     arr = lambda v: None if v is None else [np.array(a) for a in v]
     jan = JanelaTempoReal(p["eog_hp"], arr(p["px"]), arr(p["ps"]), arr(p["pn"]), rate=config.RATE, n=p["janela"],
                           norm_repos=p.get("norm_repos", False))
     ctl = ControleIA(p["nomes"], p["dirs"], vitesse=args.vitesse, seuil_dir=args.seuil_dir, seuil=args.seuil,
-                     n_confirm=args.confirmer, suavizacao=args.lissage, so_olhar=args.so_olhar, so_gestos=args.so_gestos)
+                     n_confirm=args.confirmer, suavizacao=args.lissage, so_olhar=args.so_olhar, so_gestos=args.so_gestos,
+                     appui_long=args.appui_long)
     W, H = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
     print(f"Modèle : {p['arch']} | gestes {p['nomes']} | directions {p['dirs']} | passe-haut EOG {p['eog_hp']} Hz"
           f" | normalisation par repos : {p.get('norm_repos', False)}")
-    print("dents = clic gauche | sourcils = clic droit | boca = pause/reprise | Échap = quitter | F8 = pause")
+    pause = "boca" if "boca" in p["nomes"] else f"dents serrées >= {args.appui_long:.1f} s"
+    print(f"dents = clic gauche (au relâchement si pas de boca) | sourcils = clic droit | {pause} = pause/reprise | Échap = quitter | F8 = pause")
     key_pressed(VK_ESCAPE), key_pressed(VK_F8)          # efface l'historique des touches
 
     def predire():

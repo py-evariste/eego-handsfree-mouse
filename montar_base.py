@@ -86,8 +86,12 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
     t_a, t_b = et[starts], et[starts + nw - 1]
     t_c = (t_a + t_b) / 2
 
-    saida = {k: [] for k in ("X", "seq", "fase", "niv", "env", "y", "olhar", "olhar_mask", "estavel", "t", "cam_hx", "cam_vy",
+    saida = {k: [] for k in ("X", "seq", "fase", "niv", "env", "y", "olhar", "olhar_mask", "estavel", "t", "calib", "cam_hx", "cam_vy",
                              "cam_jaw_open", "cam_brow_up")}
+    # phase de CALIBRATION : le 1er repos de l'enregistrement (8 s au début). C'est le seul repos que mouse_ia.py connaît en usage
+    # réel (10 s au démarrage) : le notebook calcule la normalisation par repos sur ces fenêtres-là seulement, pas sur tous les
+    # repos de la session (qui incluent l'avenir et lissent la dérive : évaluation trop optimiste).
+    fi_calib = fnomes.index("repouso") if "repouso" in fnomes else -1
     descartadas = 0
     for fi, (n, modo, a, b) in enumerate(zip(fnomes, fmodos, ft0, ft1)):    # fi = numéro de la phase (répétition)
         if n in ANCIEN:
@@ -129,6 +133,7 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
             saida["y"].append(CLASSES.index(classe))
             saida["olhar"].append((gx, gy)); saida["olhar_mask"].append(tem); saida["estavel"].append(est)
             saida["t"].append(t_c[w])
+            saida["calib"].append(fi == fi_calib)
             for k in ("hx", "vy", "jaw_open", "brow_up"):
                 saida["cam_" + k].append(c[k])
     n_w = len(saida["y"])
@@ -149,7 +154,9 @@ def main():
     ap.add_argument("--jaw-min", type=float, default=0.10, help="ouverture minimale vue par la caméra pour garder une fenêtre « boca »")
     ap.add_argument("--sem-filtro-camera", action="store_true")
     ap.add_argument("--passa-alta", type=float, default=0.05,
-                    help="fréquence de coupure (Hz) du passe-haut sur l'EOG qui enlève la dérive ; 0 = désactivé")
+                    help="fréquence de coupure (Hz) du passe-haut sur l'EOG qui enlève la dérive ; 0 = désactivé. "
+                         "Compromis dérive / regard tenu qui retombe (constante de temps 3,2 s à 0.05 Hz) : "
+                         "le choisir sur vos données avec  python ml/choisir_passe_haut.py dados/*.npz")
     args = ap.parse_args()
 
     arquivos = sorted({f for p in args.arquivos for f in (glob.glob(p) or [p])})
