@@ -57,6 +57,31 @@ def derivar(eeg):
     return np.column_stack([eeg[:, d[s][0]] - eeg[:, d[s][1]] for s in config.SIGNALS])
 
 
+SATURACAO = 250000.0   # µV : l'Enobio sature à ±400 000 µV (électrode décollée) ; au-delà de ce seuil la voie n'a plus de sens
+SALTO = 2000.0         # µV d'un échantillon au suivant sur un signal dérivé : saut d'électrode (un clignement fait ~ 10 µV / échantillon)
+EOG_MAX = 1500.0       # µV : niveau d'EOG filtré impossible pour un mouvement des yeux (±150 µV au bord de l'écran) -> électrode qui dérive
+
+
+def mascara_artefatos(eeg, deriv, rate, hp_ref=0.05):
+    """Échantillons à NE PAS utiliser : une voie utilisée saturée, un saut brusque (électrode qui bouge / se décolle) ou un
+    niveau d'EOG beaucoup trop grand pour venir des yeux. Le niveau est mesuré avec un passe-haut FIXE (hp_ref), et non celui
+    choisi pour la base : ainsi les mêmes fenêtres sont écartées quel que soit --passa-alta (comparaison juste dans
+    ml/choisir_passe_haut.py). On élargit de 0,5 s avant et de 3 constantes de temps du passe-haut après (le filtre « oublie » le saut)."""
+    usadas = sorted({c for par in config.ENOBIO["derivations"].values() for c in par})
+    m = (np.abs(np.asarray(eeg, float)[:, usadas]) >= SATURACAO).any(axis=1)
+    m[1:] |= (np.abs(np.diff(deriv, axis=0)) > SALTO).any(axis=1)
+    eog = RealtimeProcessor(int(round(rate)), eog_highpass=hp_ref).process(deriv)[:, :2]
+    m |= (np.abs(eog) > EOG_MAX).any(axis=1)
+    if not m.any():
+        return m
+    k_av, k_ap = int(0.5 * rate), int(3 / (2 * np.pi * hp_ref) * rate)
+    idx = np.where(m)[0]
+    marque = np.zeros(len(m) + 1, int)
+    np.add.at(marque, np.maximum(idx - k_av, 0), 1)
+    np.add.at(marque, np.minimum(idx + k_ap + 1, len(m)), -1)
+    return np.cumsum(marque)[:-1] > 0
+
+
 def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alta=0.05):
     z = np.load(caminho, allow_pickle=True)
     et = z["eeg_t"]
@@ -86,9 +111,15 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
     t_a, t_b = et[starts], et[starts + nw - 1]
     t_c = (t_a + t_b) / 2
 
-    saida = {k: [] for k in ("X", "seq", "fase", "niv", "env", "y", "olhar", "olhar_mask", "estavel", "t", "cam_hx", "cam_vy",
+    saida = {k: [] for k in ("X", "seq", "fase", "niv", "env", "y", "olhar", "olhar_mask", "estavel", "t", "calib", "cam_hx", "cam_vy",
                              "cam_jaw_open", "cam_brow_up")}
-    descartadas = 0
+    # phase de CALIBRATION : le 1er repos de l'enregistrement (8 s au début). C'est le seul repos que mouse_ia.py connaît en usage
+    # réel (10 s au démarrage) : le notebook calcule la normalisation par repos sur ces fenêtres-là seulement, pas sur tous les
+    # repos de la session (qui incluent l'avenir et lissent la dérive : évaluation trop optimiste).
+    fi_calib = fnomes.index("repouso") if "repouso" in fnomes else -1
+    artefato = mascara_artefatos(z["eeg"], deriv, rate)
+    art_cum = np.r_[0, np.cumsum(artefato)]                       # nombre d'échantillons « artefact » avant chaque indice
+    descartadas = rejeitadas = 0
     for fi, (n, modo, a, b) in enumerate(zip(fnomes, fmodos, ft0, ft1)):    # fi = numéro de la phase (répétition)
         if n in ANCIEN:
             classe, atraso = "olhar", ANCIEN_ATRASO
@@ -100,6 +131,9 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
         for w in sel:
             i0 = starts[w]
             i1 = i0 + nw
+            if art_cum[i1] - art_cum[i0] > 0:                     # électrode saturée / saut brusque dans la fenêtre
+                rejeitadas += 1
+                continue
             ja, jb = np.searchsorted(ct, [t_a[w], t_b[w]]) if len(ct) else (0, 0)
             c = {k: (float(np.nanmean(v[ja:jb])) if jb - ja > 2 and np.isfinite(v[ja:jb]).any() else np.nan)
                  for k, v in cam.items()}
@@ -129,10 +163,12 @@ def processar(caminho, janela_s, passo_s, lag, filtro_camera, jaw_min, passa_alt
             saida["y"].append(CLASSES.index(classe))
             saida["olhar"].append((gx, gy)); saida["olhar_mask"].append(tem); saida["estavel"].append(est)
             saida["t"].append(t_c[w])
+            saida["calib"].append(fi == fi_calib)
             for k in ("hx", "vy", "jaw_open", "brow_up"):
                 saida["cam_" + k].append(c[k])
     n_w = len(saida["y"])
-    print(f"  {Path(caminho).name:40s} {n_w:5d} fenêtres" + (f" ({descartadas} écartées par la caméra)" if descartadas else ""))
+    print(f"  {Path(caminho).name:40s} {n_w:5d} fenêtres" + (f" ({descartadas} écartées par la caméra)" if descartadas else "")
+          + (f" ({rejeitadas} écartées : artefact, {artefato.mean() * 100:.1f} % du temps)" if rejeitadas else ""))
     arr = {k: np.array(v) for k, v in saida.items()}
     arr["grupo"] = np.array([grupo] * n_w)
     arr["pessoa"] = np.array([nome] * n_w)
@@ -149,7 +185,9 @@ def main():
     ap.add_argument("--jaw-min", type=float, default=0.10, help="ouverture minimale vue par la caméra pour garder une fenêtre « boca »")
     ap.add_argument("--sem-filtro-camera", action="store_true")
     ap.add_argument("--passa-alta", type=float, default=0.05,
-                    help="fréquence de coupure (Hz) du passe-haut sur l'EOG qui enlève la dérive ; 0 = désactivé")
+                    help="fréquence de coupure (Hz) du passe-haut sur l'EOG qui enlève la dérive ; 0 = désactivé. "
+                         "Compromis dérive / regard tenu qui retombe (constante de temps 3,2 s à 0.05 Hz) : "
+                         "le choisir sur vos données avec  python ml/choisir_passe_haut.py dados/*.npz")
     args = ap.parse_args()
 
     arquivos = sorted({f for p in args.arquivos for f in (glob.glob(p) or [p])})

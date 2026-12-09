@@ -64,11 +64,13 @@ POS_SACADAS = [(0.5, 0.5), (0.92, 0.5), (0.08, 0.5), (0.5, 0.1), (0.5, 0.9), (0.
                (0.9, 0.88), (0.1, 0.12), (0.5, 0.5), (0.7, 0.3), (0.3, 0.7), (0.92, 0.5), (0.08, 0.5), (0.5, 0.9)]
 PERIODE_SACADE = 2.0   # s entre deux sauts du point
 
-# mode « direcoes » : le point reste immobile à gauche / droite (longtemps : ce sont les directions les plus utiles) puis en haut / en
-# bas, avec un retour au centre entre chaque. ((fx, fy), durée en s). Total : DUR_DIRECOES secondes.
+# mode « direcoes » : le point reste immobile à gauche / droite (plus souvent : ce sont les directions les plus utiles) puis en haut /
+# en bas, avec un retour au centre entre chaque. ((fx, fy), durée en s). Total : DUR_DIRECOES secondes.
+# Maintiens de 3 s (et non 6 s) : le passe-haut de l'EOG fait retomber un regard tenu vers 0 ; avec 6 s et 0,05 Hz, la seconde
+# moitié d'un maintien et le retour au centre (qui « dépasse » du côté opposé) avaient une étiquette fausse (voir
+# ml/choisir_passe_haut.py). Des maintiens plus courts donnent aussi plus de saccades, donc plus d'exemples indépendants.
 _G, _D, _H, _B, _C = (0.08, 0.5), (0.92, 0.5), (0.5, 0.1), (0.5, 0.9), (0.5, 0.5)
-SEQ_DIRECOES = [(_G, 6.0), (_C, 2.0), (_D, 6.0), (_C, 2.0), (_G, 6.0), (_C, 2.0), (_D, 6.0), (_C, 2.0),
-                (_H, 6.0), (_C, 2.0), (_B, 6.0), (_C, 2.0)]
+SEQ_DIRECOES = [(p, d) for q in (_G, _D, _H, _G, _B, _D, _G, _H, _D, _B) for p, d in ((q, 3.0), (_C, 2.0))]
 DUR_DIRECOES = sum(d for _, d in SEQ_DIRECOES)
 
 

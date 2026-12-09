@@ -15,9 +15,12 @@ from collections import deque
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from features import para_espectrograma  # noqa: E402
-from dsp import RealtimeProcessor        # noqa: E402
 from normalisation import stats_repos, normaliser  # noqa: E402
+try:                                      # ControleIA n'en a pas besoin : le notebook peut l'importer sans dsp.py / config.py
+    from features import para_espectrograma  # noqa: E402
+    from dsp import RealtimeProcessor        # noqa: E402
+except ImportError:
+    para_espectrograma = RealtimeProcessor = None
 
 
 def appliquer_echelle(a, p):
@@ -89,13 +92,23 @@ class ControleIA:
                 dès que « centro » redevient la plus probable.
     Gestes : un geste doit être prédit avec une probabilité >= seuil sur n_confirm prédictions de suite pour déclencher une
              action : dents = clic gauche, sourcils = clic droit, boca = pause / reprise. Ensuite, période réfractaire.
+             Si le modèle n'a PAS de classe « boca » (elle est mal reconnue avec le montage 5pads), la pause se fait comme dans le
+             contrôleur à règles : serrer les dents LONGTEMPS (>= appui_long s) = pause / reprise ; serrage court = clic gauche,
+             envoyé au relâchement (on ne sait qu'à ce moment-là si le serrage était court ou long).
     """
 
+    # s : serrage des dents plus long = pause / reprise (mode sans « boca »). 2 s et non 1 s : dans gravar_sync.py un « dentes » dure
+    # 1,5 s ; avec 1 s, le rejeu hors ligne (ml/rejouer_session.py) transformait les 12 clics sur 12 en PAUSES.
+    APPUI_LONG = 2.0
     VECTEURS = {"esquerda": (-1.0, 0.0), "direita": (1.0, 0.0), "cima": (0.0, -1.0), "baixo": (0.0, 1.0)}   # écran : y vers le bas
 
     def __init__(self, nomes, dirs, vitesse=150.0, seuil_dir=0.6, suavizacao=0.5, seuil=0.8, n_confirm=2,
-                 refratario=0.8, congelar=0.5, so_olhar=False, so_gestos=False):
+                 refratario=0.8, congelar=0.5, so_olhar=False, so_gestos=False, appui_long=None):
         self.nomes = list(nomes)
+        self.pause_longue = "boca" not in self.nomes and "dentes" in self.nomes    # pause = serrage long des dents
+        self.appui_long = self.APPUI_LONG if appui_long is None else appui_long
+        self.dentes_t0 = None           # début d'un serrage de dents confirmé (mode pause_longue), None = pas de serrage
+        self.dentes_long = False        # ce serrage a déjà déclenché la pause
         self.dirs = list(dirs)
         self.vitesse, self.seuil_dir, self.suav = vitesse, seuil_dir, suavizacao
         self.seuil, self.n_confirm, self.refrat, self.congelar = seuil, n_confirm, refratario, congelar
@@ -132,7 +145,10 @@ class ControleIA:
                 self.serie_classe = c
             else:
                 self.serie, self.serie_classe = 0, -1
-            if not self.so_olhar and self.serie >= self.n_confirm and self.t >= self.bloque_jusqua:
+            if self.pause_longue and not self.so_olhar:
+                acoes += self._dentes_longues(c)
+            if not self.so_olhar and self.serie >= self.n_confirm and self.t >= self.bloque_jusqua \
+                    and not (self.pause_longue and self.nomes[c] == "dentes"):
                 nome = self.nomes[c]
                 self.bloque_jusqua = self.t + self.refrat
                 self.fige_jusqua = self.t + self.congelar
@@ -144,6 +160,8 @@ class ControleIA:
                     acoes.append(("click", "left"))
                 elif not self.paused and nome == "sobrancelha":
                     acoes.append(("click", "right"))
+        if self.dentes_t0 is not None:
+            self.fige_jusqua = max(self.fige_jusqua, self.t + 0.3)        # curseur figé pendant tout le serrage
         if not self.paused and not self.so_gestos and self.t >= self.fige_jusqua and self.dir_atual in self.VECTEURS:
             vx, vy = self.VECTEURS[self.dir_atual]
             d = np.array([vx, vy]) * self.vitesse * dt + self.reste
@@ -151,4 +169,27 @@ class ControleIA:
             self.reste = d - pix
             if pix.any():
                 acoes.append(("move", int(pix[0]), int(pix[1])))
+        return acoes
+
+    def _dentes_longues(self, c):
+        """Mode sans « boca » : serrage court des dents = clic gauche (au relâchement), serrage long = pause / reprise."""
+        acoes = []
+        tenu = self.serie_classe == c and self.nomes[c] == "dentes" and self.serie >= 1 and self.probs[c] >= self.seuil
+        if self.dentes_t0 is None:
+            if tenu and self.serie >= self.n_confirm and self.t >= self.bloque_jusqua:
+                self.dentes_t0, self.dentes_long = self.t, False
+            return acoes
+        if tenu:
+            if not self.dentes_long and self.t - self.dentes_t0 >= self.appui_long:
+                self.dentes_long = True
+                self.paused = not self.paused
+                acoes.append(("pause", self.paused))
+            return acoes
+        # relâchement
+        if not self.dentes_long and not self.paused:
+            acoes.append(("click", "left"))
+        self.dentes_t0 = None
+        self.bloque_jusqua = self.t + self.refrat
+        self.fige_jusqua = self.t + self.congelar
+        self.serie, self.serie_classe = 0, -1
         return acoes

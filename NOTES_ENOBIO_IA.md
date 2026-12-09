@@ -194,3 +194,52 @@ niveau de l'EOG de -31 à -5052 µV), même sans toucher aux électrodes. Ce n'e
 **Risques connus.** (a) Le passe-haut EOG de 0,05 Hz fait décroître le niveau d'un regard maintenu (tau ≈ 3 s) : un regard tenu 6 s est plus difficile à lire dans la
 seconde moitié. À essayer : `python montar_base.py ... --passa-alta 0.02` (puis comparer). (b) Les anciennes bases `base.npz` ne contiennent pas les directions utiles : il faut
 refaire des sessions avec le nouveau scénario. (c) Les anciens modèles `.pt` (têtes « regard x, y ») ne sont plus compatibles avec `mouse_ia.py`.
+
+
+## 10. Compromis retenus après le bilan du 9 décembre (note pour le binôme)
+
+Tout ce qui suit a été vérifié sur des **données synthétiques** (`ml/sessao_sintetica.py`, 4 sessions d'entraînement + 1 session
+jamais vue) : le notebook tourne de bout en bout avec PyTorch (CPU), et la chaîne de `mouse_ia.py` a été rejouée hors ligne sur la
+session jamais vue (`ml/rejouer_session.py`). Les chiffres synthétiques valident le CODE, pas les performances réelles.
+
+| Point du bilan | Décision | Raison |
+|---|---|---|
+| Fenêtres 0,5 s / pas 0,1 s, jamais mélangées entre entraînement et test | gardé | correct ; l'évaluation par session jamais vue est la bonne |
+| Comparaison règle / CNN / LSTM / CNN+LSTM | gardé | demandé par le professeur. Nuance : la CNN et la CNN+LSTM reçoivent aussi `niv` (niveau de l'EOG), donc « le spectrogramme perd le signe » ne suffit pas à choisir le LSTM. En synthétique, direction : règle 0,66, CNN 0,65, LSTM 0,64, CNN+LSTM 0,68 : choisir sur les vraies données et sur l'évaluation en continu |
+| Normalisation par le repos de chaque session | gardé, **modifié** | le 0,64 du LSTM utilisait TOUS les repos de la session de test, y compris ceux de la fin (information du futur) : optimiste. Maintenant seul le 1er repos (`calib` dans `base.npz`) sert, comme les 10 s de calibration de `mouse_ia.py`. S'attendre à un chiffre plus bas sur les vraies données |
+| Mode « direcoes » avec maintiens de 6 s | **remplacé** par 10 maintiens de 3 s | avec le passe-haut de 0,05 Hz (tau 3,2 s), un regard tenu retombe (≈ 25 % du niveau après 3 s, encore moins après 6 s) et le retour au centre dépasse du côté opposé : en simulation, même un classifieur parfait n'atteint que 0,44 avec 6 s, 0,94 avec 3 s. Plus de saccades = aussi plus d'exemples indépendants |
+| Passe-haut 0,02 Hz « à tester » | outil ajouté : `ml/choisir_passe_haut.py` | il compare plusieurs fréquences sur les enregistrements réels. En synthétique, 0,03 Hz donne la même précision que 0,05 et un regard tenu qui retombe beaucoup moins (0,66 contre 0,25), mais la dérive simulée est inventée : décider sur les vraies données. Garder la même valeur partout (montar_base, modèle, mouse_ia) |
+| 5 classes de direction, curseur par petits pas, softmax | gardé | plus simple et plus robuste que la régression de coordonnées (R² négatif entre sessions) |
+| Précision / rappel par classe, matrices de confusion | gardé + complété | ajout de l'évaluation **en continu** (faux clics / min, gestes détectés, curseur) : une bonne précision par fenêtre ne dit pas combien de faux clics il y aura |
+| Geste « boca » | **retiré** (`GARDER_BOCA = False`) | en 5pads, rappel 0,01 à 0,28 dans vos résultats Colab : la bouche ouverte ne se voit presque pas dans ces dérivations. La pause se fait comme dans le contrôleur à règles : serrer les dents longtemps |
+| Priorité : le curseur d'abord (`--so-olhar`) | gardé | c'est aussi le point le plus faible : voir ci-dessous |
+
+**Bugs trouvés en rejouant (corrigés dans cette PR)**
+1. *Pause au lieu de clic.* Sans « boca », un serrage de plus de 1 s mettait en pause. Or dans `gravar_sync.py` un « dentes » dure
+   1,5 s : le rejeu de la session jamais vue donnait **0 clic sur 12 et 12 pauses**. Seuil porté à **2 s** (`ControleIA.APPUI_LONG`,
+   option `--appui-long` de `mouse_ia.py`) : 12 clics sur 12, 0 faux clic.
+2. *Évaluation en continu du notebook.* Les fenêtres de la base ont des trous au début de chaque phase ; le rejeu recommençait à
+   chaque trou et perdait le clic des dents (envoyé au relâchement) : « dentes 0,00 » même avec un modèle parfait. Corrigé (1,00).
+   Une pause pendant « dentes » compte maintenant comme un raté.
+
+**Rejeu hors ligne de la session synthétique jamais vue (CNN+LSTM, 8 époques)**
+
+| | résultat |
+|---|---|
+| dents (clic gauche) | 12 / 12 |
+| sourcils (clic droit) | 12 / 12 |
+| faux clics / pauses | 0 / min |
+| curseur, point au bord | bonne direction 69 % du temps, mauvaise 1 %, immobile le reste |
+| curseur, regard au centre | **bouge 29 % du temps** (idéal 0) |
+
+Le dernier chiffre est le problème principal : le curseur dérive quand on regarde le centre, surtout juste après un retour au centre
+(dépassement du passe-haut). `--seuil-dir` règle le compromis : 0,75 -> 20 % au centre mais 48 % de bonne direction au bord ;
+0,85 -> 14 % / 29 %. À régler sur les vraies données avec `ml/rejouer_session.py`, avant de tester en direct.
+
+**Procédure proposée**
+1. Réenregistrer (nouveau scénario, ≈ 4,7 min) au moins 3 sessions, sans toucher aux électrodes pendant une session.
+2. `python ml/choisir_passe_haut.py dados/*.npz` -> choisir la fréquence, puis `python montar_base.py dados/*.npz --passa-alta F`.
+3. Notebook **du dépôt** (`ml/treino_comparacao.ipynb`, envoyer aussi `ml/tempo_real.py` et `ml/normalisation.py` dans Colab). Le
+   Colab partagé sur Drive est une ancienne version (régression de coordonnées) : ne plus l'utiliser.
+4. Entraîner sans une session, puis `python ml/rejouer_session.py --modelo modelo_X.pt dados/<session_exclue>.npz` : ce sont les
+   chiffres à présenter, et ceux qui disent si on peut passer au direct (`mouse_ia.py --dry-run --so-olhar`).
